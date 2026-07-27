@@ -1,0 +1,9 @@
+requests>=2.31
+pandas>=2.0
+numpy>=1.24
+yfinance>=0.2.40
+praw>=7.7
+pytrends>=4.9
+urllib3<2
+python-dotenv>=1.0
+vaderSentiment>=3.3

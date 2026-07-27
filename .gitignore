@@ -1,0 +1,9 @@
+venv/
+__pycache__/
+*.pyc
+.env
+data/*.csv
+data/*.db
+data/*.sqlite
+data/prices/
+!data/.gitkeep
