@@ -9,10 +9,22 @@ not a backtest of the exact live 3-source score in mindshare.py. A true
 backtest of the full score will only be possible after storage.py has
 accumulated enough daily snapshots (see storage.days_of_history()).
 
-Methodology: weekly cross-sectional tercile sort on trends interest
-(High/Mid/Low mindshare), forward returns measured 5 and 20 trading days
-later, spread = High minus Low. Also double-sorts on trailing 20-day
-momentum to check whether any effect is just momentum in disguise.
+Two signals are tested and compared:
+
+- `interest`: raw search-interest level (the original version of this
+  backtest). Result was a null/noise-level spread -- being a stock that's
+  *generally* talked about a lot isn't predictive on its own.
+- `abnormal`: abnormal attention, i.e. this week's interest relative to the
+  stock's own trailing 8-week baseline (log-ratio, a la Da/Engelberg/Gao's
+  "In Search of Attention" abnormal search volume index). This asks a
+  different, more specific question: does a *spike* in attention relative
+  to a stock's own normal chatter level predict returns -- which is closer
+  to what actually happens before a squeeze/breakout than the raw level is.
+
+Methodology: weekly cross-sectional tercile sort (High/Mid/Low), forward
+returns measured 5 and 20 trading days later, spread = High minus Low. Also
+double-sorts on trailing 20-day momentum to check whether any effect is
+just momentum in disguise.
 """
 from __future__ import annotations
 
@@ -89,6 +101,16 @@ def build_panel(universe: list[dict] | None = None) -> pd.DataFrame:
     if not rows:
         return pd.DataFrame()
     panel = pd.concat(rows, ignore_index=True)
+
+    # Abnormal attention: this observation vs. the stock's own trailing
+    # baseline, computed per symbol so nothing looks ahead in time.
+    panel = panel.sort_values(["symbol", "date"])
+    baseline = panel.groupby("symbol")["interest"].transform(
+        lambda s: s.shift(1).rolling(window=8, min_periods=4).mean()
+    )
+    panel["baseline"] = baseline
+    panel["abnormal"] = np.log1p(panel["interest"]) - np.log1p(panel["baseline"])
+
     return panel
 
 
@@ -107,6 +129,43 @@ def _winsorize(s: pd.Series, lower: float = 0.01, upper: float = 0.99) -> pd.Ser
     return s.clip(lo, hi)
 
 
+def _score_signal(panel: pd.DataFrame, signal_col: str) -> dict:
+    """Tercile-sort `signal_col` cross-sectionally per date and score forward
+    returns. Rows where signal_col is NaN (e.g. abnormal needs 4+ weeks of
+    trailing history) are dropped for this signal only."""
+    sub = panel.dropna(subset=[signal_col]).copy()
+    if sub.empty:
+        return {}
+
+    sub["tercile"] = sub.groupby("date")[signal_col].transform(_tercile)
+    sub["mom_tercile"] = sub.groupby("date")["mom_20"].transform(
+        lambda s: _tercile(s) if s.notna().sum() >= 3 else pd.Series(["Mid"] * len(s), index=s.index)
+    )
+
+    out = {"n_observations": len(sub), "n_symbols": sub["symbol"].nunique()}
+    for horizon in [5, 20]:
+        col = f"fwd_ret_{horizon}"
+        by_tercile = sub.groupby("tercile", observed=True)[col].agg(["mean", "std", "count"])
+        by_tercile["se"] = by_tercile["std"] / np.sqrt(by_tercile["count"])
+        out[f"h{horizon}_simple"] = by_tercile
+
+        spread = se_spread = None
+        if "High" in by_tercile.index and "Low" in by_tercile.index:
+            spread = by_tercile.loc["High", "mean"] - by_tercile.loc["Low", "mean"]
+            se_spread = float(np.sqrt(by_tercile.loc["High", "se"] ** 2 + by_tercile.loc["Low", "se"] ** 2))
+        out[f"h{horizon}_spread"] = spread
+        out[f"h{horizon}_spread_tstat"] = (spread / se_spread) if spread is not None and se_spread else None
+
+        neutral_spreads = []
+        for _, grp in sub.groupby("mom_tercile", observed=True):
+            bt = grp.groupby("tercile", observed=True)[col].mean()
+            if "High" in bt.index and "Low" in bt.index:
+                neutral_spreads.append(bt["High"] - bt["Low"])
+        out[f"h{horizon}_momentum_neutral_spread"] = float(np.mean(neutral_spreads)) if neutral_spreads else None
+
+    return out
+
+
 def run_backtest(universe: list[dict] | None = None) -> dict:
     panel = build_panel(universe)
     if panel.empty:
@@ -116,35 +175,11 @@ def run_backtest(universe: list[dict] | None = None) -> dict:
     for h in [5, 20]:
         panel[f"fwd_ret_{h}"] = _winsorize(panel[f"fwd_ret_{h}"])
 
-    # Cross-sectional tercile sort on interest, per observation date
-    panel["mindshare_tercile"] = panel.groupby("date")["interest"].transform(_tercile)
-    panel["mom_tercile"] = panel.groupby("date")["mom_20"].transform(
-        lambda s: _tercile(s) if s.notna().sum() >= 3 else pd.Series(["Mid"] * len(s), index=s.index)
-    )
-
-    results = {}
-    for horizon in [5, 20]:
-        col = f"fwd_ret_{horizon}"
-        by_tercile = panel.groupby("mindshare_tercile", observed=True)[col].agg(["mean", "std", "count"])
-        by_tercile["se"] = by_tercile["std"] / np.sqrt(by_tercile["count"])
-        results[f"h{horizon}_simple"] = by_tercile
-
-        spread = None
-        if "High" in by_tercile.index and "Low" in by_tercile.index:
-            spread = by_tercile.loc["High", "mean"] - by_tercile.loc["Low", "mean"]
-        results[f"h{horizon}_spread"] = spread
-
-        # momentum-neutral: average the High-Low spread within each momentum tercile
-        neutral_spreads = []
-        for mom_bucket, grp in panel.groupby("mom_tercile", observed=True):
-            bt = grp.groupby("mindshare_tercile", observed=True)[col].mean()
-            if "High" in bt.index and "Low" in bt.index:
-                neutral_spreads.append(bt["High"] - bt["Low"])
-        results[f"h{horizon}_momentum_neutral_spread"] = float(np.mean(neutral_spreads)) if neutral_spreads else None
-
-    results["n_observations"] = len(panel)
-    results["n_symbols"] = panel["symbol"].nunique()
-    results["date_range"] = (panel["date"].min(), panel["date"].max())
+    results = {
+        "date_range": (panel["date"].min(), panel["date"].max()),
+        "level": _score_signal(panel, "interest"),
+        "abnormal": _score_signal(panel, "abnormal"),
+    }
     return results
 
 
@@ -152,16 +187,24 @@ def print_results(results: dict) -> None:
     if not results:
         print("No results.")
         return
-    print(f"\nBacktest panel: {results['n_observations']} obs, {results['n_symbols']} symbols, "
-          f"{results['date_range'][0].date()} -> {results['date_range'][1].date()}\n")
-    for h in [5, 20]:
-        print(f"--- {h}-trading-day forward return, by mindshare tercile ---")
-        print(results[f"h{h}_simple"])
-        print(f"High-Low spread: {results[f'h{h}_spread']:.4%}" if results[f"h{h}_spread"] is not None else "n/a")
-        mn = results[f"h{h}_momentum_neutral_spread"]
-        print(f"High-Low spread, momentum-neutral (avg within mom terciles): "
-              f"{mn:.4%}" if mn is not None else "n/a")
-        print()
+    print(f"\nDate range: {results['date_range'][0].date()} -> {results['date_range'][1].date()}")
+
+    for label, key in [("RAW LEVEL (search interest)", "level"),
+                        ("ABNORMAL (interest vs. own trailing 8-wk baseline)", "abnormal")]:
+        res = results[key]
+        if not res:
+            print(f"\n=== {label}: no data ===")
+            continue
+        print(f"\n=== {label} === ({res['n_observations']} obs, {res['n_symbols']} symbols)")
+        for h in [5, 20]:
+            print(f"--- {h}-trading-day forward return, by tercile ---")
+            print(res[f"h{h}_simple"])
+            spread, t = res[f"h{h}_spread"], res[f"h{h}_spread_tstat"]
+            if spread is not None:
+                print(f"High-Low spread: {spread:.4%}  (t-stat ~{t:.2f})" if t else f"High-Low spread: {spread:.4%}")
+            mn = res[f"h{h}_momentum_neutral_spread"]
+            print(f"High-Low spread, momentum-neutral: {mn:.4%}" if mn is not None else "momentum-neutral: n/a")
+            print()
 
 
 if __name__ == "__main__":

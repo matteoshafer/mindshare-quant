@@ -7,14 +7,27 @@ can have huge mindshare with negative sentiment (a meltdown everyone's
 talking about) -- that's a very different trade signal than huge mindshare
 with positive sentiment (a squeeze/momentum setup), so collapsing the two
 into one number would throw away the more actionable part.
+
+Improvement: each source is scored as *abnormal* attention (this stock vs.
+its own recent baseline) rather than raw level, whenever enough baseline
+history exists -- see backtest.py's docstring for why (raw level tested as
+noise; a spike relative to a stock's own normal chatter is the part that's
+been shown to matter). Falls back to a raw cross-sectional z-score per
+source until enough history has accumulated to build that baseline.
 """
 from __future__ import annotations
 
-import pandas as pd
+import os
 import numpy as np
+import pandas as pd
 
 import config
+import storage
 from collectors import reddit, stocktwits, trends
+
+TRENDS_BASELINE_MIN_COVERAGE = 0.5   # fraction of symbols needing cached trends history
+OWN_HISTORY_MIN_DAYS = 5             # min accumulated daily snapshots before using it as a baseline
+OWN_HISTORY_MIN_COVERAGE = 0.5
 
 
 def _zscore(s: pd.Series) -> pd.Series:
@@ -25,12 +38,59 @@ def _zscore(s: pd.Series) -> pd.Series:
     return (s - mu) / sigma
 
 
+def _trends_baseline_map(symbols: list[str]) -> dict:
+    """Trailing ~8-week mean search interest per symbol, excluding the most
+    recent cached week so a live spike doesn't leak into its own baseline."""
+    path = config.TRENDS_HISTORY_CACHE
+    if not os.path.exists(path):
+        return {}
+    hist = pd.read_csv(path, parse_dates=["date"])
+    hist = hist[hist["symbol"].isin(symbols)].sort_values("date")
+
+    baseline = {}
+    for sym, grp in hist.groupby("symbol"):
+        vals = grp["interest"].dropna()
+        if len(vals) >= 9:
+            baseline[sym] = vals.iloc[-9:-1].mean()
+        elif len(vals) >= 2:
+            baseline[sym] = vals.iloc[:-1].mean()
+    return baseline
+
+
+def _own_history_baseline_map(symbols: list[str], metric_col: str, min_days: int = OWN_HISTORY_MIN_DAYS) -> dict:
+    """Trailing mean of a snapshot metric from data/mindshare_snapshots.csv,
+    per symbol, once enough accumulated daily history exists for it."""
+    snaps = storage.load_snapshots()
+    if snaps.empty or metric_col not in snaps.columns:
+        return {}
+    snaps = snaps[snaps["symbol"].isin(symbols)]
+    counts = snaps.groupby("symbol")[metric_col].count()
+    eligible = counts[counts >= min_days].index
+    if len(eligible) == 0:
+        return {}
+    return snaps[snaps["symbol"].isin(eligible)].groupby("symbol")[metric_col].mean().to_dict()
+
+
+def _abnormal_or_raw(current: pd.Series, baseline_map: dict, min_coverage: float) -> tuple[pd.Series, str]:
+    """Return (signal, mode). Uses log(current)-log(baseline) abnormal attention
+    if enough symbols have a baseline; otherwise falls back to the raw series
+    (mixing raw and log-ratio scales in one cross-section would break the
+    z-score, so it's all-or-nothing per source per run)."""
+    baseline = current.index.to_series().map(baseline_map)
+    coverage = baseline.notna().mean()
+    if coverage >= min_coverage:
+        abnormal = np.log1p(current.fillna(0)) - np.log1p(baseline)
+        return abnormal.fillna(0.0), "abnormal"
+    return current, "raw"
+
+
 def compute_mindshare(symbols: list[str] | None = None,
                        use_reddit: bool = True,
                        use_stocktwits: bool = True,
                        use_trends: bool = True) -> pd.DataFrame:
     symbols = symbols or config.SYMBOLS
     universe = [u for u in config.UNIVERSE if u["symbol"] in symbols]
+    modes = {}
 
     merged = pd.DataFrame({"symbol": symbols}).set_index("symbol")
     weights_used = {}
@@ -40,9 +100,11 @@ def compute_mindshare(symbols: list[str] | None = None,
         merged["reddit_mentions"] = r["mention_count"]
         merged["reddit_authors"] = r["unique_authors"]
         merged["reddit_sentiment"] = r["avg_sentiment"]
-        has_signal = r["error"].isna() if "error" in r else pd.Series(True, index=r.index)
-        if (r["mention_count"].sum() > 0):
-            z = 0.5 * _zscore(r["mention_count"]) + 0.5 * _zscore(r["unique_authors"])
+        if r["mention_count"].sum() > 0:
+            baseline = _own_history_baseline_map(symbols, "reddit_mentions")
+            signal, mode = _abnormal_or_raw(r["mention_count"], baseline, OWN_HISTORY_MIN_COVERAGE)
+            modes["reddit"] = mode
+            z = 0.5 * _zscore(signal) + 0.5 * _zscore(r["unique_authors"])
             merged["z_reddit"] = z
             weights_used["z_reddit"] = config.WEIGHT_REDDIT
         else:
@@ -55,7 +117,10 @@ def compute_mindshare(symbols: list[str] | None = None,
         total = st["bullish"] + st["bearish"]
         merged["stocktwits_bull_ratio"] = np.where(total > 0, st["bullish"] / total.replace(0, np.nan), np.nan)
         if st["message_count"].sum() > 0:
-            z = 0.5 * _zscore(st["message_count"]) + 0.5 * _zscore(st["unique_users"])
+            baseline = _own_history_baseline_map(symbols, "stocktwits_messages")
+            signal, mode = _abnormal_or_raw(st["message_count"], baseline, OWN_HISTORY_MIN_COVERAGE)
+            modes["stocktwits"] = mode
+            z = 0.5 * _zscore(signal) + 0.5 * _zscore(st["unique_users"])
             merged["z_stocktwits"] = z
             weights_used["z_stocktwits"] = config.WEIGHT_STOCKTWITS
         else:
@@ -65,7 +130,10 @@ def compute_mindshare(symbols: list[str] | None = None,
         t = trends.fetch_live_interest(universe).set_index("symbol")
         merged["trends_interest"] = t["interest"]
         if t["interest"].notna().sum() > 0:
-            merged["z_trends"] = _zscore(t["interest"].fillna(0))
+            baseline = _trends_baseline_map(symbols)
+            signal, mode = _abnormal_or_raw(t["interest"], baseline, TRENDS_BASELINE_MIN_COVERAGE)
+            modes["trends"] = mode
+            merged["z_trends"] = _zscore(signal)
             weights_used["z_trends"] = config.WEIGHT_TRENDS
         else:
             merged["z_trends"] = 0.0
@@ -80,6 +148,7 @@ def compute_mindshare(symbols: list[str] | None = None,
         merged["mindshare_score"] = 0.0
 
     merged["mindshare_rank"] = merged["mindshare_score"].rank(ascending=False, method="min")
+    merged.attrs["signal_modes"] = modes
     return merged.sort_values("mindshare_score", ascending=False)
 
 
@@ -87,4 +156,5 @@ if __name__ == "__main__":
     df = compute_mindshare(config.SYMBOLS[:8])
     pd.set_option("display.width", 160)
     pd.set_option("display.max_columns", 20)
+    print(f"signal modes used: {df.attrs.get('signal_modes')}\n")
     print(df)

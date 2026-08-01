@@ -6,4 +6,5 @@ data/*.csv
 data/*.db
 data/*.sqlite
 data/prices/
+data/*.log
 !data/.gitkeep
