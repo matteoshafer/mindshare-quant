@@ -14,6 +14,16 @@ history exists -- see backtest.py's docstring for why (raw level tested as
 noise; a spike relative to a stock's own normal chatter is the part that's
 been shown to matter). Falls back to a raw cross-sectional z-score per
 source until enough history has accumulated to build that baseline.
+
+Reddit note: Reddit's own API now requires going through their "Responsible
+Builder Policy" review for automated stock-mention tracking, and that
+application was rejected. This uses ApeWisdom (apewisdom.io) instead -- a
+free, unauthenticated third party that already aggregates Reddit stock
+mentions (WSB, r/stocks, etc.) as a public service, and conveniently returns
+a same-call 24h-ago comparison, so its abnormal-attention signal doesn't
+need to wait on our own accumulated snapshot history the way Trends and
+StockTwits do. `collectors/reddit.py` (direct PRAW) is left in the repo
+unused in case direct Reddit access becomes available later.
 """
 from __future__ import annotations
 
@@ -23,7 +33,7 @@ import pandas as pd
 
 import config
 import storage
-from collectors import reddit, stocktwits, trends
+from collectors import apewisdom, stocktwits, trends
 
 TRENDS_BASELINE_MIN_COVERAGE = 0.5   # fraction of symbols needing cached trends history
 OWN_HISTORY_MIN_DAYS = 5             # min accumulated daily snapshots before using it as a baseline
@@ -96,15 +106,16 @@ def compute_mindshare(symbols: list[str] | None = None,
     weights_used = {}
 
     if use_reddit:
-        r = reddit.fetch_universe(symbols).set_index("symbol")
-        merged["reddit_mentions"] = r["mention_count"]
-        merged["reddit_authors"] = r["unique_authors"]
-        merged["reddit_sentiment"] = r["avg_sentiment"]
-        if r["mention_count"].sum() > 0:
-            baseline = _own_history_baseline_map(symbols, "reddit_mentions")
-            signal, mode = _abnormal_or_raw(r["mention_count"], baseline, OWN_HISTORY_MIN_COVERAGE)
-            modes["reddit"] = mode
-            z = 0.5 * _zscore(signal) + 0.5 * _zscore(r["unique_authors"])
+        r = apewisdom.fetch_universe(symbols).set_index("symbol")
+        merged["reddit_mentions"] = r["mentions"]
+        merged["reddit_upvotes"] = r["upvotes"]
+        merged["reddit_mentions_24h_ago"] = r["mentions_24h_ago"]
+        if r["mentions"].sum() > 0:
+            # ApeWisdom hands us a same-call 24h-ago baseline directly, so
+            # abnormal attention is available immediately -- no bootstrap wait.
+            abnormal = np.log1p(r["mentions"]) - np.log1p(r["mentions_24h_ago"])
+            modes["reddit"] = "abnormal"
+            z = 0.5 * _zscore(abnormal) + 0.5 * _zscore(r["upvotes"])
             merged["z_reddit"] = z
             weights_used["z_reddit"] = config.WEIGHT_REDDIT
         else:

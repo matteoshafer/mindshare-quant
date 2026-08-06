@@ -54,8 +54,8 @@ def run(top_n: int = 15) -> pd.DataFrame:
     pd.set_option("display.max_columns", 20)
     pd.set_option("display.float_format", lambda x: f"{x:,.3f}")
 
-    cols = ["mindshare_score", "mindshare_rank", "reddit_mentions", "stocktwits_messages",
-            "stocktwits_bull_ratio", "trends_interest", "reddit_sentiment"]
+    cols = ["mindshare_score", "mindshare_rank", "reddit_mentions", "reddit_upvotes",
+            "stocktwits_messages", "stocktwits_bull_ratio", "trends_interest"]
     cols = [c for c in cols if c in df.columns]
 
     print(f"\nTop {top_n} by mindshare (highest social attention, relative to this universe today):\n")

@@ -5,8 +5,11 @@ abnormal attention they're getting on Reddit, StockTwits, and Google Trends
 relative to their own normal baseline — and pairs that with price trend to
 turn it into an actual trade classification, not just a popularity list.
 
-Built entirely on free data sources. No paid API keys required (Reddit needs
-a one-time free app registration; StockTwits and Google Trends need none).
+Built entirely on free data sources, no paid API keys and no auth of any
+kind required — Reddit mindshare comes via [ApeWisdom](https://apewisdom.io),
+a free third-party aggregator, since Reddit's own API now requires an
+application through their "Responsible Builder Policy" for this kind of use
+case and that application was rejected (see Setup below).
 
 ## Why "abnormal" attention, not raw popularity
 
@@ -41,50 +44,53 @@ distinction, so sentiment is reported alongside the score, not folded into it.
 $ python3 live_signal.py --top 10
 
 [live_signal] computing mindshare for 36 symbols...
-[live_signal] signal modes used per source: {'stocktwits': 'raw', 'trends': 'abnormal'}
-[storage] appended 36 rows for 2026-07-31 -> data/mindshare_snapshots.csv (108 total rows)
+[live_signal] signal modes used per source: {'reddit': 'abnormal', 'stocktwits': 'abnormal', 'trends': 'abnormal'}
+[storage] appended 36 rows for 2026-08-05 -> data/mindshare_snapshots.csv (216 total rows)
 
 Top 10 by mindshare (highest social attention, relative to this universe today):
 
-        mindshare_score  mindshare_rank  reddit_mentions  stocktwits_messages  stocktwits_bull_ratio  trends_interest
+        mindshare_score  mindshare_rank  reddit_mentions  reddit_upvotes  stocktwits_messages  stocktwits_bull_ratio  trends_interest
 symbol
-LCID              0.850               1                 0                    30                   0.667           32.858
-GME               0.804               2                 0                    30                   0.944           41.479
-SPCE              0.711               3                 0                    30                   0.750           48.391
-BBBY              0.677               4                 0                    30                   0.538           46.462
-COIN              0.649               5                 0                    30                   1.000           46.006
-RIVN              0.646               6                 0                    30                   0.714           41.876
-DJT               0.469               7                 0                    30                   0.133           10.136
-AFRM              0.453               8                 0                    30                   0.818           48.189
-MSTR              0.406               9                 0                    30                   0.625           37.941
-BBAI              0.322              10                 0                    30                   0.833           22.905
+SOUN              1.588               1                44             140                   30                   1.000           12.220
+SOFI              0.696               2                 3               8                   30                   0.571           40.189
+DJT               0.578               3                 2               4                   30                   0.526           11.757
+LCID              0.480               4                 1               1                   30                   0.429           29.077
+SPCE              0.445               5                 1               7                   30                   0.714           51.704
+DKNG              0.439               6                 6               8                   30                   0.583           40.604
+TLRY              0.434               7                 0               0                   30                   0.778           44.249
+AFRM              0.390               8                 1               3                   30                   1.000           56.036
+IONQ              0.343               9                14              41                   30                   0.885           14.500
+GME               0.243              10                 1               1                   30                   1.000           42.391
 
 Top 10 mindshare names classified by trailing 20-day price trend:
 
         mindshare_score  mom_20                                           setup
 symbol
-LCID              0.850   0.220    Momentum confirm (price already trending up)
-GME               0.804  -0.048               Early / no trend confirmation yet
-SPCE              0.711  -0.065  Crowded / potential fade (price trending down)
-BBBY              0.677  -0.127  Crowded / potential fade (price trending down)
-COIN              0.649  -0.087  Crowded / potential fade (price trending down)
-RIVN              0.646  -0.167  Crowded / potential fade (price trending down)
-DJT               0.469   0.148    Momentum confirm (price already trending up)
-AFRM              0.453  -0.151  Crowded / potential fade (price trending down)
-MSTR              0.406  -0.062  Crowded / potential fade (price trending down)
-BBAI              0.322  -0.221  Crowded / potential fade (price trending down)
+SOUN              1.588  -0.054  Crowded / potential fade (price trending down)
+SOFI              0.696   0.029               Early / no trend confirmation yet
+DJT               0.578   0.173    Momentum confirm (price already trending up)
+LCID              0.480   0.151    Momentum confirm (price already trending up)
+SPCE              0.445   0.091    Momentum confirm (price already trending up)
+DKNG              0.439  -0.199  Crowded / potential fade (price trending down)
+TLRY              0.434   0.014               Early / no trend confirmation yet
+AFRM              0.390  -0.035               Early / no trend confirmation yet
+IONQ              0.343  -0.114  Crowded / potential fade (price trending down)
+GME               0.243  -0.124  Crowded / potential fade (price trending down)
 ```
 
-Reading this: LCID and DJT are elevated attention *and* an already-rising
-price — the crowd piling into a move that's working. SPCE, BBBY, COIN, RIVN,
-AFRM, MSTR, and BBAI are elevated attention on names that are actually
-trending *down* — either capitulation forming a bottom, or a falling knife.
-That split is the actual output to act on; the raw ranking alone isn't.
+Reading this: SOUN is the standout — 44 Reddit mentions (its trailing
+baseline is far lower) and 140 upvotes, by far the top score, but the price
+is already trending down over the last 20 days, so it's flagged "crowded /
+potential fade" rather than a buy signal. DJT, LCID, and SPCE are elevated
+attention *and* an already-rising price — the crowd piling into a move
+that's working. That pairing is the actual output to act on; the raw
+mindshare ranking alone would have put SOUN on top with no way to tell
+those two very different setups apart.
 
-(`reddit_mentions` is 0 here because Reddit wasn't authenticated for this
-run — see Setup below. `stocktwits` is still in `raw` mode because the
-daily-snapshot history it needs for its own abnormal baseline hadn't
-accumulated 5 days yet at the time of this run.)
+All three sources are in `abnormal` mode here: Trends always has a baseline
+from its 5-year cache, Reddit (via ApeWisdom) gets a same-call 24h-ago
+baseline for free, and StockTwits crossed its 5-day accumulated-snapshot
+threshold (216 rows / 36 symbols = 6 days of history at this point).
 
 ## Setup
 
@@ -94,17 +100,17 @@ python3 -m venv venv && source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-StockTwits and Google Trends need no auth. Reddit requires a one-time free
-app registration:
+No auth needed for any source — that's it, `live_signal.py` is ready to run.
 
-```bash
-python3 -m collectors.reddit
-```
-
-This walks you through https://www.reddit.com/prefs/apps (create a "script"
-app) and saves the client ID/secret to `.env`. If you skip it, Reddit is
-silently excluded and the mindshare score reweights across the remaining
-sources — nothing breaks.
+**Why not Reddit's own API:** `collectors/reddit.py` (direct PRAW) is still
+in the repo and would work if you have Reddit API access, but as of this
+writing Reddit requires new script apps used for automated stock-mention
+tracking to go through a "Responsible Builder Policy" review, and that
+application was rejected here. `collectors/apewisdom.py` is what's actually
+wired into `mindshare.py` — it's a free, unauthenticated third party that
+already aggregates the same Reddit stock-mention data as a public service.
+If you get your own Reddit API access approved later, swapping `apewisdom`
+back for `reddit` in `mindshare.py`'s import is a one-line change.
 
 ## Usage
 
@@ -125,21 +131,22 @@ switch from `raw` to `abnormal` mode too (see below).
 Each source contributes a signal, z-scored cross-sectionally against the
 rest of `config.UNIVERSE`:
 
-- **Reddit**: mention count + unique authors across `config.SUBREDDITS` in
-  the last `REDDIT_LOOKBACK_HOURS`.
+- **Reddit** (via ApeWisdom): mention count + upvotes across WSB/r/stocks/etc.
 - **StockTwits**: message count + unique users in the most recent stream.
 - **Google Trends**: search interest for the company name.
 
 For each source, the *level* (mention count, interest, etc.) is converted to
-*abnormal* attention — `log(current) - log(own trailing baseline)` — once
-enough baseline history exists for at least half the universe:
+*abnormal* attention — `log(current) - log(own trailing baseline)` — once a
+baseline is available:
 
+- Reddit: baseline = the same-call 24h-ago mention count ApeWisdom already
+  returns, so this one is abnormal from the very first run.
 - Trends: baseline = trailing 8-week mean from the cached 5-year history
   (`data/trends_history_cache.csv`), excluding the most recent week so a
   live spike can't leak into its own baseline.
-- Reddit / StockTwits: baseline = trailing mean from
-  `data/mindshare_snapshots.csv`, once a symbol has 5+ days of accumulated
-  history.
+- StockTwits: baseline = trailing mean from `data/mindshare_snapshots.csv`,
+  once a symbol has 5+ days of accumulated history (StockTwits doesn't
+  expose its own trailing comparison the way ApeWisdom does).
 
 If there isn't enough baseline coverage yet, that source falls back to a
 plain cross-sectional z-score of the raw level instead — so the score is
@@ -180,9 +187,10 @@ APIs — there is no free historical archive of past mentions. That means:
 mindshare-quant/
 ├── config.py              Universe, subreddits, weights, all thresholds
 ├── collectors/
-│   ├── reddit.py           PRAW-based mention/sentiment scanner
-│   ├── stocktwits.py       Public StockTwits stream API
-│   └── trends.py           pytrends search-interest (live + history)
+│   ├── apewisdom.py         Reddit mention aggregator (used) -- free, no auth
+│   ├── reddit.py            Direct PRAW collector (unused -- see Setup)
+│   ├── stocktwits.py        Public StockTwits stream API
+│   └── trends.py            pytrends search-interest (live + history)
 ├── prices.py               yfinance OHLCV + forward returns, local cache
 ├── mindshare.py            Combines collectors into one cross-sectional score
 ├── storage.py              Appends daily snapshots for future backtesting
