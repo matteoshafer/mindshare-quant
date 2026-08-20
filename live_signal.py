@@ -20,27 +20,54 @@ import prices
 import storage
 
 MOMENTUM_THRESHOLD = 0.05   # +/-5% trailing 20-trading-day return
+BULLISH_THRESHOLD = 0.65    # StockTwits bull_ratio above this = crowd is bullish
+BEARISH_THRESHOLD = 0.35    # below this = crowd is bearish
+
+
+def _sentiment_bucket(bull_ratio) -> str:
+    if pd.isna(bull_ratio):
+        return "unknown"
+    if bull_ratio >= BULLISH_THRESHOLD:
+        return "bullish"
+    if bull_ratio <= BEARISH_THRESHOLD:
+        return "bearish"
+    return "mixed"
 
 
 def classify(row: pd.Series) -> str:
-    """Attention alone doesn't say which way a stock breaks -- pairing it
-    with trailing price trend splits high-mindshare names into two very
-    different trade setups:
-      - Momentum confirm: attention is elevated *and* price is already
-        trending up -- the crowd is piling into a move that's working.
-      - Crowded / potential fade: attention is elevated *while* price is
-        trending down -- everyone's talking about a stock that's losing,
-        which is either capitulation-forming-a-bottom or a falling knife.
-      - Early / no confirmation: attention elevated, no clear trend yet.
+    """Attention alone doesn't say which way a stock breaks. Pairing it with
+    trailing price trend *and* crowd sentiment (StockTwits bull_ratio) splits
+    high-mindshare names into distinct setups instead of just two buckets:
+      - price up + crowd bullish: the crowd piling into a move that's working.
+      - price up + crowd not bought in: rising on attention the crowd hasn't
+        caught up to yet -- possible early-stage move.
+      - price down + crowd bullish: bulls buying a falling price -- either
+        early conviction or a classic bag-holder setup, hard to tell apart
+        from mindshare alone.
+      - price down + crowd bearish/mixed: capitulation -- either forming a
+        bottom or a falling knife everyone correctly hates.
+      - no clear trend yet: attention elevated, price hasn't moved yet.
     """
     mom = row.get("mom_20")
     if pd.isna(mom):
         return "no price data"
-    if mom > MOMENTUM_THRESHOLD:
-        return "Momentum confirm (price already trending up)"
-    if mom < -MOMENTUM_THRESHOLD:
-        return "Crowded / potential fade (price trending down)"
-    return "Early / no trend confirmation yet"
+
+    trend = "up" if mom > MOMENTUM_THRESHOLD else ("down" if mom < -MOMENTUM_THRESHOLD else "flat")
+    sentiment = _sentiment_bucket(row.get("stocktwits_bull_ratio"))
+
+    if trend == "up":
+        if sentiment == "bullish":
+            return "Momentum confirm (price up, crowd bullish)"
+        return "Rising ahead of the crowd (price up, sentiment not yet bullish)"
+    if trend == "down":
+        if sentiment == "bullish":
+            return "Dip-buying crowd (price down, crowd still bullish -- risky)"
+        return "Capitulation / crowded short (price down, crowd bearish or split)"
+    if sentiment == "bullish":
+        return "Early bullish buildup (no trend yet, crowd already bullish)"
+    if sentiment == "bearish":
+        return "Early bearish buildup (no trend yet, crowd already bearish)"
+    return "Early / no confirmation yet"
 
 
 def run(top_n: int = 15) -> pd.DataFrame:
@@ -79,12 +106,13 @@ def run(top_n: int = 15) -> pd.DataFrame:
     top["mom_20"] = pd.Series(mom_vals)
     top["setup"] = top.apply(classify, axis=1)
 
-    print(f"\nTop {top_n} mindshare names classified by trailing 20-day price trend:\n")
-    print(top[["mindshare_score", "mom_20", "setup"]])
+    print(f"\nTop {top_n} mindshare names classified by trailing 20-day price trend + crowd sentiment:\n")
+    print(top[["mindshare_score", "mom_20", "stocktwits_bull_ratio", "setup"]])
 
     days = storage.days_of_history()
     print(f"\n[live_signal] {days} day(s) of snapshot history accumulated so far "
-          f"(need ~60+ for a meaningful walk-forward backtest of the live 3-source score).")
+          f"(need ~60+ for a statistically meaningful walk-forward backtest of the live "
+          f"3-source score -- run track_record.py for the interim/informational read so far).")
 
     return df
 
